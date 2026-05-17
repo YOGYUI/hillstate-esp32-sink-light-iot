@@ -11,7 +11,7 @@
 
 static const char *TAG = "MQTT";
 static esp_mqtt_client_handle_t mqtt_client = nullptr;
-static xQueueHandle queue_command = nullptr;
+static QueueHandle_t queue_command = nullptr;
 
 static void subscribe_topics() {
     int msg_id;
@@ -127,10 +127,11 @@ bool initialize_mqtt() {
     xTaskCreate(command_handle_task, "COMMAND_HANDLE_TASK", 2048, nullptr, 10, nullptr);
 
     esp_mqtt_client_config_t config = {};
-    config.uri = MQTT_BROKER_URI;
-    config.port = MQTT_BROKER_PORT;
-    config.username = MQTT_BROKER_USERNAME;
-    config.password = MQTT_BROKER_PASSWORD;
+    config.broker.address.uri = MQTT_BROKER_URI;
+    config.broker.address.port = MQTT_BROKER_PORT;
+    config.credentials.client_id = MQTT_BROKER_CLIENT_ID;
+    config.credentials.username = MQTT_BROKER_USERNAME;
+    config.credentials.authentication.password = MQTT_BROKER_PASSWORD;
 
     mqtt_client = esp_mqtt_client_init(&config);
     if (esp_mqtt_client_register_event(mqtt_client, MQTT_EVENT_ANY, mqtt_event_handler, nullptr) != ESP_OK) {

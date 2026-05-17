@@ -8,7 +8,7 @@
 #include "module_mqtt.h"
 
 static const char *TAG = "GPIO";
-static xQueueHandle queue_gpio = nullptr;
+static QueueHandle_t queue_gpio = nullptr;
 
 static void IRAM_ATTR gpio_interrupt_handler(void *arg) {
     uint32_t io_num = (uint32_t)arg;
