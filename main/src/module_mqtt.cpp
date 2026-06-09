@@ -4,6 +4,7 @@
 #include "freertos/queue.h"
 #include "mqtt_client.h"
 #include "esp_log.h"
+#include "nvs.h"
 #include "defines.h"
 #include <cstring>
 #include "cJSON.h"
@@ -12,11 +13,12 @@
 static const char *TAG = "MQTT";
 static esp_mqtt_client_handle_t mqtt_client = nullptr;
 static QueueHandle_t queue_command = nullptr;
+static char pub_topic[128] = DEFAULT_MQTT_PUBLISH_TOPIC_DEVICE;
+static char sub_topic[128] = DEFAULT_MQTT_SUBSCRIBE_TOPIC_DEVICE;
 
 static void subscribe_topics() {
-    int msg_id;
-    msg_id = esp_mqtt_client_subscribe(mqtt_client, MQTT_SUBSCRIBE_TOPIC_DEVICE, 0);
-    ESP_LOGI(TAG, "sent subscribe, msg_id=%d", msg_id);
+    int msg_id = esp_mqtt_client_subscribe(mqtt_client, sub_topic, 0);
+    ESP_LOGI(TAG, "sent subscribe (topic: %s), msg_id=%d", sub_topic, msg_id);
 }
 
 bool mqtt_publish_current_state(int state) {
@@ -34,8 +36,7 @@ bool mqtt_publish_current_state(int state) {
 
     char* payload = cJSON_Print(obj);
     if (payload) {
-        esp_mqtt_client_publish(mqtt_client, MQTT_PUBLISH_TOPIC_DEVICE, payload, 0, 1, 0);
-        // ESP_LOGI(TAG, "try to publish (topic: %s, payload: %s)", MQTT_PUBLISH_TOPIC_DEVICE, payload);
+        esp_mqtt_client_publish(mqtt_client, pub_topic, payload, 0, 1, 0);
     } else {
         return false;
     }
@@ -109,7 +110,7 @@ static void mqtt_event_handler(void* arg, esp_event_base_t base, int32_t evt_id,
             break;
         case MQTT_EVENT_DATA:
             ESP_LOGI(TAG, "message arrived [%.*s] %.*s", event->topic_len, event->topic, event->data_len, event->data);
-            if (!strncmp(event->topic, MQTT_SUBSCRIBE_TOPIC_DEVICE, strlen(MQTT_SUBSCRIBE_TOPIC_DEVICE))) {
+            if (!strncmp(event->topic, sub_topic, strlen(sub_topic))) {
                 parse_recv_message(event->data, event->data_len);
             }
             break;
@@ -122,29 +123,54 @@ static void mqtt_event_handler(void* arg, esp_event_base_t base, int32_t evt_id,
     }
 }
 
+bool send_control_command(int state) {
+    if (!queue_command) return false;
+    return xQueueSend(queue_command, &state, (TickType_t)0) == pdTRUE;
+}
+
 bool initialize_mqtt() {
     queue_command = xQueueCreate(10, sizeof(int));
     xTaskCreate(command_handle_task, "COMMAND_HANDLE_TASK", 2048, nullptr, 10, nullptr);
 
+    // NVS에서 설정 읽기, 없으면 defines.h 기본값 사용
+    static char broker_uri[128] = DEFAULT_MQTT_BROKER_URI;
+    static uint16_t port = DEFAULT_MQTT_BROKER_PORT;
+    static char username[64] = DEFAULT_MQTT_BROKER_USERNAME;
+    static char password[64] = DEFAULT_MQTT_BROKER_PASSWORD;
+    static char client_id[64] = DEFAULT_MQTT_BROKER_CLIENT_ID;
+
+    nvs_handle_t nvs;
+    if (nvs_open("mqtt_config", NVS_READONLY, &nvs) == ESP_OK) {
+        size_t len;
+        len = sizeof(broker_uri); nvs_get_str(nvs, "broker_uri",  broker_uri, &len);
+        nvs_get_u16(nvs, "broker_port", &port);
+        len = sizeof(username);   nvs_get_str(nvs, "username",    username,   &len);
+        len = sizeof(password);   nvs_get_str(nvs, "password",    password,   &len);
+        len = sizeof(client_id);  nvs_get_str(nvs, "client_id",   client_id,  &len);
+        len = sizeof(pub_topic);  nvs_get_str(nvs, "pub_topic",   pub_topic,  &len);
+        len = sizeof(sub_topic);  nvs_get_str(nvs, "sub_topic",   sub_topic,  &len);
+        nvs_close(nvs);
+        ESP_LOGI(TAG, "Loaded MQTT config from NVS (pub: %s, sub: %s)", pub_topic, sub_topic);
+    }
+
     esp_mqtt_client_config_t config = {};
-    config.broker.address.uri = MQTT_BROKER_URI;
-    config.broker.address.port = MQTT_BROKER_PORT;
-    config.credentials.client_id = MQTT_BROKER_CLIENT_ID;
-    config.credentials.username = MQTT_BROKER_USERNAME;
-    config.credentials.authentication.password = MQTT_BROKER_PASSWORD;
+    config.broker.address.uri = broker_uri;
+    config.broker.address.port = port;
+    config.credentials.client_id = client_id;
+    config.credentials.username = username;
+    config.credentials.authentication.password = password;
 
     mqtt_client = esp_mqtt_client_init(&config);
     if (esp_mqtt_client_register_event(mqtt_client, MQTT_EVENT_ANY, mqtt_event_handler, nullptr) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to register mqtt client event");
         return false;
-    } 
+    }
 
     if (esp_mqtt_client_start(mqtt_client) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start mqtt client");
         return false;
     }
 
-    ESP_LOGI(TAG, "Configured MQTT");
-
+    ESP_LOGI(TAG, "Configured MQTT (broker: %s:%u)", broker_uri, port);
     return true;
 }
