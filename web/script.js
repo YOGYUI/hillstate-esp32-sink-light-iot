@@ -63,6 +63,144 @@ async function toggleLight() {
     btn.disabled = false;
 }
 
+// ── WiFi ──────────────────────────────────────────────────────
+
+const AUTH_OPEN = 0;
+
+function rssiToBars(rssi) {
+    if (rssi >= -50) return { bars: '▂▄▆█', cls: '' };
+    if (rssi >= -65) return { bars: '▂▄▆·', cls: '' };
+    if (rssi >= -75) return { bars: '▂▄··', cls: 'weak' };
+    return { bars: '▂···', cls: 'poor' };
+}
+
+function authmodeLabel(mode) {
+    const m = { 0: '', 1: 'WEP', 2: 'WPA', 3: 'WPA2', 4: 'WPA/WPA2', 5: 'Enterprise', 6: 'WPA3', 7: 'WPA2/WPA3' };
+    return m[mode] ?? '';
+}
+
+function escHtml(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+async function loadWifiStatus() {
+    try {
+        const res = await fetch('/api/wifi/status');
+        const d = await res.json();
+        const stateEl = document.getElementById('wifi-state');
+
+        if (d.mode === 'ap') {
+            stateEl.textContent = 'AP 모드 (미연결)';
+            stateEl.className = 'wifi-mode-ap';
+            document.getElementById('wifi-ssid-cur').textContent = d.ap_ssid + ' (이 장치의 AP)';
+            document.getElementById('wifi-rssi-cur').textContent = '-';
+            showApBanner(d.ap_ssid, d.ip);
+        } else {
+            stateEl.textContent = d.connected ? '연결됨' : '연결 안됨';
+            stateEl.className = '';
+            document.getElementById('wifi-ssid-cur').textContent = d.ssid || '-';
+            if (d.connected && d.rssi) {
+                const { bars } = rssiToBars(d.rssi);
+                document.getElementById('wifi-rssi-cur').textContent = `${d.rssi} dBm  ${bars}`;
+            } else {
+                document.getElementById('wifi-rssi-cur').textContent = '-';
+            }
+            hideApBanner();
+        }
+    } catch { /* ignore */ }
+}
+
+function showApBanner(apSsid, apIp) {
+    const banner = document.getElementById('ap-banner');
+    banner.classList.remove('hidden');
+    document.getElementById('ap-banner-detail').textContent =
+        `AP: ${apSsid}  |  IP: ${apIp}`;
+}
+
+function hideApBanner() {
+    document.getElementById('ap-banner').classList.add('hidden');
+}
+
+async function scanWifi() {
+    const btn = document.getElementById('btn-scan');
+    const list = document.getElementById('scan-list');
+
+    btn.textContent = '검색 중...';
+    btn.disabled = true;
+    list.className = 'scan-list visible';
+    list.innerHTML = '<div class="scan-msg">스캔 중... (약 2~3초)</div>';
+
+    try {
+        const res = await fetch('/api/wifi/scan');
+        const d = await res.json();
+
+        list.innerHTML = '';
+        if (!d.aps || d.aps.length === 0) {
+            list.innerHTML = '<div class="scan-msg">검색된 AP 없음</div>';
+        } else {
+            d.aps.forEach(ap => {
+                const { bars, cls } = rssiToBars(ap.rssi);
+                const lock = ap.authmode !== AUTH_OPEN ? ' 🔒' : '';
+                const auth = authmodeLabel(ap.authmode);
+                const item = document.createElement('div');
+                item.className = 'ap-item';
+                item.innerHTML =
+                    `<span class="ap-signal ${cls}">${bars}</span>` +
+                    `<span class="ap-ssid">${escHtml(ap.ssid)}</span>` +
+                    `<span class="ap-meta">${ap.rssi} dBm${lock}${auth ? ' · ' + auth : ''}</span>`;
+                item.addEventListener('click', () => selectAP(ap.ssid, ap.authmode, item));
+                list.appendChild(item);
+            });
+        }
+    } catch {
+        list.innerHTML = '<div class="scan-msg">스캔 실패</div>';
+    }
+
+    btn.textContent = 'AP 검색';
+    btn.disabled = false;
+}
+
+function selectAP(ssid, authmode, el) {
+    document.querySelectorAll('.ap-item').forEach(i => i.classList.remove('selected'));
+    el.classList.add('selected');
+    document.getElementById('wifi-ssid-input').value = ssid;
+    const passGroup = document.getElementById('wifi-pass-group');
+    if (authmode === AUTH_OPEN) {
+        passGroup.style.display = 'none';
+        document.getElementById('wifi-pass-input').value = '';
+    } else {
+        passGroup.style.display = 'block';
+        document.getElementById('wifi-pass-input').focus();
+    }
+}
+
+async function connectWifi() {
+    const ssid = document.getElementById('wifi-ssid-input').value.trim();
+    if (!ssid) { alert('SSID를 입력하세요.'); return; }
+
+    const btn = document.getElementById('btn-wifi-connect');
+    btn.textContent = '연결 중...';
+    btn.disabled = true;
+
+    try {
+        const res = await fetch('/api/wifi/connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                ssid,
+                password: document.getElementById('wifi-pass-input').value,
+            }),
+        });
+        const d = await res.json();
+        if (d.ok) btn.textContent = '재시작 중...';
+    } catch {
+        btn.textContent = '연결 후 재시작';
+        btn.disabled = false;
+    }
+}
+
+// ── 디바이스 정보 ─────────────────────────────────────────────
+
 async function loadDeviceInfo() {
     try {
         const res = await fetch('/api/info');
@@ -128,6 +266,7 @@ function sleep(ms) {
 }
 
 // Init
+loadWifiStatus();
 loadDeviceInfo();
 loadConfig();
 fetchState();

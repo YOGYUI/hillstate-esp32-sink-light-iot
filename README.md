@@ -20,5 +20,6 @@ $ mkdir ~/dev
 $ cd ~/dev
 $ git clone https://github.com/YOGYUI/hillstate-esp32-sink-light-iot.git
 $ cd hillstate-esp32-sink-light-iot
+$ idf.py set-target esp32
 $ idf.py build
 ```

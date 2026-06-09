@@ -14,10 +14,11 @@
 #define DEFAULT_MQTT_BROKER_PASSWORD "password"
 #define DEFAULT_MQTT_BROKER_CLIENT_ID "esp32-sink-light-iot"
 
+/* define default MQTT topic */
 #define DEFAULT_MQTT_PUBLISH_TOPIC_DEVICE "home/hillstate/sinklight/state"
 #define DEFAULT_MQTT_SUBSCRIBE_TOPIC_DEVICE "home/hillstate/sinklight/command"
 
-#define BLE_PROV_AP_PREFIX "YOGYUI_"
-#define BLE_PROV_POP "12345678"
+#define DEFAULT_SOFT_AP_SSID_PREFIX "Yogyui-SinkLight-"
+#define DEFAULT_SOFT_AP_PASSWORD    "12345678"    /* 8자 미만이면 오픈 네트워크 */
 
 #endif

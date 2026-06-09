@@ -8,6 +8,7 @@
 #include "cJSON.h"
 #include "module_gpio.h"
 #include "module_mqtt.h"
+#include "module_wifi_provisioning.h"
 #include "defines.h"
 #include <stdio.h>
 #include <string.h>
@@ -136,7 +137,8 @@ static esp_err_t handler_info_get(httpd_req_t *req) {
     char ip_str[16] = "unknown";
     char mac_str[18] = "unknown";
 
-    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    const char *ifkey = wifi_is_ap_mode() ? "WIFI_AP_DEF" : "WIFI_STA_DEF";
+    esp_netif_t *netif = esp_netif_get_handle_from_ifkey(ifkey);
     if (netif) {
         esp_netif_ip_info_t ip_info = {};
         if (esp_netif_get_ip_info(netif, &ip_info) == ESP_OK) {
@@ -286,6 +288,162 @@ static esp_err_t handler_config_post(httpd_req_t *req) {
     return ESP_OK;
 }
 
+/* ── REST API: GET /api/wifi/status ────────────────────────── */
+
+static esp_err_t handler_wifi_status(httpd_req_t *req) {
+    cJSON *obj = cJSON_CreateObject();
+
+    if (wifi_is_ap_mode()) {
+        char ap_ssid[32] = {};
+        wifi_get_soft_ap_ssid(ap_ssid, sizeof(ap_ssid));
+
+        char ap_ip[16] = "192.168.4.1";
+        esp_netif_t *ap_netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+        if (ap_netif) {
+            esp_netif_ip_info_t ip_info = {};
+            if (esp_netif_get_ip_info(ap_netif, &ip_info) == ESP_OK)
+                snprintf(ap_ip, sizeof(ap_ip), IPSTR, IP2STR(&ip_info.ip));
+        }
+
+        cJSON_AddStringToObject(obj, "mode", "ap");
+        cJSON_AddBoolToObject(obj, "connected", false);
+        cJSON_AddStringToObject(obj, "ap_ssid", ap_ssid);
+        cJSON_AddStringToObject(obj, "ip", ap_ip);
+    } else {
+        wifi_ap_record_t ap = {};
+        bool connected = (esp_wifi_sta_get_ap_info(&ap) == ESP_OK);
+
+        char ip_str[16] = "";
+        if (connected) {
+            esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+            if (netif) {
+                esp_netif_ip_info_t ip_info = {};
+                if (esp_netif_get_ip_info(netif, &ip_info) == ESP_OK)
+                    snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&ip_info.ip));
+            }
+        }
+
+        cJSON_AddStringToObject(obj, "mode", "sta");
+        cJSON_AddBoolToObject(obj, "connected", connected);
+        cJSON_AddStringToObject(obj, "ssid", connected ? (char *)ap.ssid : "");
+        cJSON_AddNumberToObject(obj, "rssi", connected ? ap.rssi : 0);
+        cJSON_AddStringToObject(obj, "ip", ip_str);
+    }
+
+    char *body = cJSON_PrintUnformatted(obj);
+    cJSON_Delete(obj);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, body);
+    free(body);
+    return ESP_OK;
+}
+
+/* ── REST API: GET /api/wifi/scan ──────────────────────────── */
+
+static esp_err_t handler_wifi_scan(httpd_req_t *req) {
+    wifi_scan_config_t scan_cfg = {};
+    scan_cfg.show_hidden = false;
+
+    esp_err_t err = esp_wifi_scan_start(&scan_cfg, true);  // blocking (~2s)
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "WiFi scan failed: %s", esp_err_to_name(err));
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Scan failed");
+        return ESP_FAIL;
+    }
+
+    uint16_t total = 0;
+    esp_wifi_scan_get_ap_num(&total);
+    if (total == 0) {
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"aps\":[]}");
+        return ESP_OK;
+    }
+    if (total > 24) total = 24;
+
+    wifi_ap_record_t *records = (wifi_ap_record_t *)malloc(total * sizeof(wifi_ap_record_t));
+    if (!records) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OOM");
+        return ESP_FAIL;
+    }
+    esp_wifi_scan_get_ap_records(&total, records);
+
+    // SSID 중복 제거 (가장 강한 신호 기준, 스캔 결과는 이미 RSSI 내림차순 정렬)
+    cJSON *arr = cJSON_CreateArray();
+    for (int i = 0; i < total; i++) {
+        if (strlen((char *)records[i].ssid) == 0) continue;
+
+        bool dup = false;
+        for (int j = 0; j < cJSON_GetArraySize(arr); j++) {
+            cJSON *s = cJSON_GetObjectItem(cJSON_GetArrayItem(arr, j), "ssid");
+            if (s && strcmp(s->valuestring, (char *)records[i].ssid) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+
+        cJSON *ap = cJSON_CreateObject();
+        cJSON_AddStringToObject(ap, "ssid",     (char *)records[i].ssid);
+        cJSON_AddNumberToObject(ap, "rssi",     records[i].rssi);
+        cJSON_AddNumberToObject(ap, "authmode", records[i].authmode);
+        cJSON_AddItemToArray(arr, ap);
+    }
+    free(records);
+
+    cJSON *obj = cJSON_CreateObject();
+    cJSON_AddItemToObject(obj, "aps", arr);
+    char *body = cJSON_PrintUnformatted(obj);
+    cJSON_Delete(obj);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, body);
+    free(body);
+    return ESP_OK;
+}
+
+/* ── REST API: POST /api/wifi/connect ──────────────────────── */
+
+static esp_err_t handler_wifi_connect(httpd_req_t *req) {
+    char buf[256];
+    if (recv_body(req, buf, sizeof(buf)) != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Read error");
+        return ESP_FAIL;
+    }
+
+    cJSON *obj = cJSON_Parse(buf);
+    if (!obj) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+        return ESP_FAIL;
+    }
+
+    const cJSON *ssid_item = cJSON_GetObjectItemCaseSensitive(obj, "ssid");
+    const cJSON *pass_item = cJSON_GetObjectItemCaseSensitive(obj, "password");
+
+    if (!cJSON_IsString(ssid_item) || strlen(ssid_item->valuestring) == 0) {
+        cJSON_Delete(obj);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing ssid");
+        return ESP_FAIL;
+    }
+
+    wifi_config_t wifi_cfg = {};
+    strncpy((char *)wifi_cfg.sta.ssid, ssid_item->valuestring,
+            sizeof(wifi_cfg.sta.ssid) - 1);
+    if (cJSON_IsString(pass_item) && strlen(pass_item->valuestring) > 0)
+        strncpy((char *)wifi_cfg.sta.password, pass_item->valuestring,
+                sizeof(wifi_cfg.sta.password) - 1);
+    cJSON_Delete(obj);
+
+    // Flash에 저장 (재시작 후 자동으로 새 자격증명으로 연결)
+    esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"ok\":true,\"restart\":true}");
+
+    xTaskCreate(restart_task, "wifi_restart", 1024, nullptr, 5, nullptr);
+    return ESP_OK;
+}
+
 /* ── SPIFFS 초기화 ─────────────────────────────────────── */
 
 static bool init_spiffs() {
@@ -314,7 +472,7 @@ bool initialize_httpserver() {
         return false;
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 10;
+    cfg.max_uri_handlers = 16;
 
     if (httpd_start(&server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start HTTP server");
@@ -322,14 +480,17 @@ bool initialize_httpserver() {
     }
 
     httpd_uri_t uris[] = {
-        { "/",            HTTP_GET,  handler_index,       nullptr },
-        { "/style.css",   HTTP_GET,  handler_css,         nullptr },
-        { "/script.js",   HTTP_GET,  handler_js,          nullptr },
-        { "/api/state",   HTTP_GET,  handler_state_get,   nullptr },
-        { "/api/control", HTTP_POST, handler_control_post,nullptr },
-        { "/api/info",    HTTP_GET,  handler_info_get,    nullptr },
-        { "/api/config",  HTTP_GET,  handler_config_get,  nullptr },
-        { "/api/config",  HTTP_POST, handler_config_post, nullptr },
+        { "/",                 HTTP_GET,  handler_index,        nullptr },
+        { "/style.css",        HTTP_GET,  handler_css,          nullptr },
+        { "/script.js",        HTTP_GET,  handler_js,           nullptr },
+        { "/api/state",        HTTP_GET,  handler_state_get,    nullptr },
+        { "/api/control",      HTTP_POST, handler_control_post, nullptr },
+        { "/api/info",         HTTP_GET,  handler_info_get,     nullptr },
+        { "/api/config",       HTTP_GET,  handler_config_get,   nullptr },
+        { "/api/config",       HTTP_POST, handler_config_post,  nullptr },
+        { "/api/wifi/status",  HTTP_GET,  handler_wifi_status,  nullptr },
+        { "/api/wifi/scan",    HTTP_GET,  handler_wifi_scan,    nullptr },
+        { "/api/wifi/connect", HTTP_POST, handler_wifi_connect, nullptr },
     };
 
     for (auto &u : uris)

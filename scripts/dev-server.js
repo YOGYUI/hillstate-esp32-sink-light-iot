@@ -14,6 +14,24 @@ const WEB_DIR = path.join(__dirname, '..', 'web');
 
 // ── 모의 상태 ──────────────────────────────────────────────
 let lightState = 0;
+
+const MOCK_APS = [
+    { ssid: 'HomeNetwork',      rssi: -48, authmode: 3 },
+    { ssid: 'NeighborWifi',     rssi: -67, authmode: 3 },
+    { ssid: 'GuestNetwork',     rssi: -72, authmode: 0 },
+    { ssid: 'iPhone of Dennis', rssi: -78, authmode: 4 },
+    { ssid: 'CafeWifi_Free',    rssi: -84, authmode: 0 },
+];
+
+// MOCK_AP_MODE=1 환경변수로 AP 모드 시뮬레이션 가능
+const AP_MODE = process.env.MOCK_AP_MODE === '1';
+
+let wifiStatus = {
+    connected: true,
+    ssid: 'HomeNetwork',
+    rssi: -48,
+    ip: '192.168.1.150',
+};
 let mqttConfig = {
     pin_state:  22,
     pin_ctrl:   23,
@@ -26,6 +44,8 @@ let mqttConfig = {
 };
 
 // ── 유틸 ───────────────────────────────────────────────────
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
 const MIME = {
     '.html': 'text/html; charset=utf-8',
     '.css':  'text/css',
@@ -127,9 +147,41 @@ async function router(req, res) {
         try {
             const body = await readBody(req);
             mqttConfig = { ...mqttConfig, ...body };
-            delete mqttConfig.password;   // 비밀번호는 저장하지 않음 (실제 기기와 동일)
-            console.log('[CFG] MQTT config updated:', mqttConfig);
+            delete mqttConfig.password;
+            console.log('[CFG] config updated:', mqttConfig);
             console.log('[CFG] (실제 기기라면 여기서 재시작됩니다)');
+            return json(res, { ok: true, restart: true });
+        } catch {
+            return json(res, { error: 'Invalid JSON' }, 400);
+        }
+    }
+
+    // API: GET /api/wifi/status
+    if (method === 'GET' && pathname === '/api/wifi/status') {
+        if (AP_MODE) {
+            return json(res, {
+                mode: 'ap',
+                connected: false,
+                ap_ssid: 'SinkLight-A1B2',
+                ip: '192.168.4.1',
+            });
+        }
+        return json(res, { mode: 'sta', ...wifiStatus });
+    }
+
+    // API: GET /api/wifi/scan  (2초 딜레이로 실제 스캔 흉내)
+    if (method === 'GET' && pathname === '/api/wifi/scan') {
+        await sleep(2000);
+        return json(res, { aps: MOCK_APS });
+    }
+
+    // API: POST /api/wifi/connect
+    if (method === 'POST' && pathname === '/api/wifi/connect') {
+        try {
+            const body = await readBody(req);
+            if (!body.ssid) return json(res, { error: 'Missing ssid' }, 400);
+            console.log(`[WIFI] connect → ssid="${body.ssid}" (재시작 후 적용)`);
+            wifiStatus = { ...wifiStatus, ssid: body.ssid };
             return json(res, { ok: true, restart: true });
         } catch {
             return json(res, { error: 'Invalid JSON' }, 400);
@@ -156,5 +208,6 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
     console.log(`ESP32 mock server running at http://localhost:${PORT}`);
     console.log(`Web files: ${WEB_DIR}`);
+    console.log(`WiFi mode: ${AP_MODE ? 'AP (MOCK_AP_MODE=1)' : 'STA (connected)'}`);
     console.log('Press Ctrl+C to stop.\n');
 });
