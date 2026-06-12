@@ -7,6 +7,7 @@
 #include "module_mqtt.h"
 #include "module_timer.h"
 #include "module_wifi_provisioning.h"
+#include "module_httpserver.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
 
@@ -27,6 +28,7 @@ extern "C" void app_main(void)
     initialize_gpio();
     initialize_timer(60 * 1000 * 1000, timer_callback);  // 1분에 한번씩 정기적으로 publish
     initialize_wifi_provisioning();
+    initialize_httpserver();
 
     for (;;) {
         vTaskDelay(10 / portTICK_PERIOD_MS);

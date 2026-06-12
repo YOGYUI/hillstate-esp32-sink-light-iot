@@ -8,6 +8,8 @@ extern "C" {
 
 bool initialize_mqtt();
 bool mqtt_publish_current_state(int state);
+bool send_control_command(int state);
+bool mqtt_is_connected();
 
 #ifdef __cplusplus
 }
