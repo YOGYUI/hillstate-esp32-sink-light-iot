@@ -1,3 +1,14 @@
+// ── 탭 ───────────────────────────────────────────────────────
+
+function switchTab(tabId) {
+    document.querySelectorAll('.tab-btn').forEach(btn =>
+        btn.classList.toggle('active', btn.dataset.tab === tabId));
+    document.querySelectorAll('.tab-content').forEach(el =>
+        el.classList.toggle('active', el.id === tabId));
+}
+
+// ── 조명 제어 ─────────────────────────────────────────────────
+
 let currentState = -1;
 
 async function fetchState() {
@@ -14,7 +25,7 @@ async function fetchState() {
 
 function setOnline(online) {
     const badge = document.getElementById('conn-status');
-    const btn = document.getElementById('btn-toggle');
+    const btn   = document.getElementById('btn-toggle');
     if (online) {
         badge.textContent = '온라인';
         badge.className = 'status-badge online';
@@ -29,7 +40,7 @@ function setOnline(online) {
 function updateStateUI(state) {
     currentState = state;
     const indicator = document.getElementById('indicator');
-    const text = document.getElementById('state-text');
+    const text      = document.getElementById('state-text');
     if (state === 1) {
         indicator.className = 'indicator on';
         text.textContent = '켜짐';
@@ -43,7 +54,6 @@ async function toggleLight() {
     if (currentState === -1) return;
     const btn = document.getElementById('btn-toggle');
     btn.disabled = true;
-
     const target = currentState === 1 ? 0 : 1;
     try {
         await fetch('/api/control', {
@@ -51,7 +61,6 @@ async function toggleLight() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ state: target }),
         });
-        // Poll until state matches or timeout (3s)
         for (let i = 0; i < 6; i++) {
             await sleep(500);
             await fetchState();
@@ -61,6 +70,102 @@ async function toggleLight() {
         console.error('Control failed:', e);
     }
     btn.disabled = false;
+}
+
+// ── 재시작 공통 헬퍼 ─────────────────────────────────────────
+
+// 디바이스 재시작 후 서버가 응답을 재개할 때까지 폴링, 완료되면 자동 새로고침
+async function waitAndReload(btn, initialDelay = 1500, pollInterval = 1500, timeout = 30000) {
+    btn.textContent = '재시작 중...';
+    btn.disabled = true;
+
+    // 디바이스가 재시작 시퀀스를 시작할 시간을 준다
+    await sleep(initialDelay);
+
+    const deadline = Date.now() + timeout;
+    let elapsed = 0;
+
+    while (Date.now() < deadline) {
+        btn.textContent = `연결 대기 중... (${elapsed}초)`;
+        try {
+            const controller = new AbortController();
+            const tid = setTimeout(() => controller.abort(), 2000);
+            const res = await fetch('/api/state', { signal: controller.signal });
+            clearTimeout(tid);
+            if (res.ok) {
+                btn.textContent = '연결됨! 새로고침 중...';
+                await sleep(500);
+                window.location.reload();
+                return;
+            }
+        } catch { /* 재시작 중 — 계속 대기 */ }
+        await sleep(pollInterval);
+        elapsed = Math.round((Date.now() - (deadline - timeout)) / 1000);
+    }
+
+    // 타임아웃: 수동 새로고침으로 전환
+    btn.textContent = '연결 시간 초과 — 클릭하여 새로고침';
+    btn.disabled = false;
+    btn.onclick = () => window.location.reload();
+}
+
+// ── 디바이스 재시작 ───────────────────────────────────────────
+
+async function rebootDevice() {
+    if (!confirm('디바이스를 재시작하시겠습니까?')) return;
+    const btn = document.getElementById('btn-reboot');
+    btn.disabled = true;
+    try {
+        await fetch('/api/reboot', { method: 'POST' });
+    } catch { /* 재시작으로 인한 연결 끊김은 정상 */ }
+    waitAndReload(btn);
+}
+
+// ── 디바이스 정보 ─────────────────────────────────────────────
+
+async function loadDeviceInfo() {
+    try {
+        const res = await fetch('/api/info');
+        const d = await res.json();
+        document.getElementById('info-ip').textContent  = d.ip       || '-';
+        document.getElementById('info-mac').textContent = d.mac      || '-';
+        document.getElementById('info-fw').textContent  = d.firmware || '-';
+        document.getElementById('info-dev').textContent = d.device   || '-';
+    } catch { /* ignore */ }
+}
+
+// ── MQTT 상태 ─────────────────────────────────────────────────
+
+async function loadMqttStatus() {
+    try {
+        const res = await fetch('/api/mqtt/status');
+        const d = await res.json();
+
+        // 상태/제어 탭 — 디바이스 정보 카드 내 표시
+        const stateEl    = document.getElementById('info-mqtt-state');
+        const brokerRow  = document.getElementById('info-mqtt-broker-row');
+        // MQTT 탭 — 연결 상태 카드 표시
+        const badgeEl    = document.getElementById('mqtt-conn-badge');
+        const connBrokerRow = document.getElementById('mqtt-conn-broker-row');
+
+        if (d.connected) {
+            stateEl.textContent  = '연결됨';
+            stateEl.className    = 'mqtt-state connected';
+            badgeEl.textContent  = '연결됨';
+            badgeEl.className    = 'mqtt-state connected';
+            brokerRow.style.display    = 'flex';
+            connBrokerRow.style.display = 'flex';
+        } else {
+            stateEl.textContent  = '미연결';
+            stateEl.className    = 'mqtt-state disconnected';
+            badgeEl.textContent  = '미연결';
+            badgeEl.className    = 'mqtt-state disconnected';
+            brokerRow.style.display    = 'none';
+            connBrokerRow.style.display = 'none';
+        }
+        document.getElementById('info-mqtt-broker').textContent = d.broker_uri || '-';
+        document.getElementById('mqtt-conn-broker').textContent = d.broker_uri || '-';
+    } catch { /* ignore */ }
 }
 
 // ── WiFi ──────────────────────────────────────────────────────
@@ -122,7 +227,7 @@ function hideApBanner() {
 }
 
 async function scanWifi() {
-    const btn = document.getElementById('btn-scan');
+    const btn  = document.getElementById('btn-scan');
     const list = document.getElementById('scan-list');
 
     btn.textContent = '검색 중...';
@@ -192,57 +297,47 @@ async function connectWifi() {
             }),
         });
         const d = await res.json();
-        if (d.ok) btn.textContent = '재시작 중...';
+        if (d.ok) waitAndReload(btn);
     } catch {
         btn.textContent = '연결 후 재시작';
         btn.disabled = false;
     }
 }
 
-// ── 디바이스 정보 ─────────────────────────────────────────────
-
-async function loadDeviceInfo() {
-    try {
-        const res = await fetch('/api/info');
-        const d = await res.json();
-        document.getElementById('info-ip').textContent = d.ip || '-';
-        document.getElementById('info-mac').textContent = d.mac || '-';
-        document.getElementById('info-fw').textContent = d.firmware || '-';
-        document.getElementById('info-dev').textContent = d.device || '-';
-    } catch { /* ignore */ }
-}
+// ── 설정 로드 / 저장 ──────────────────────────────────────────
 
 async function loadConfig() {
     try {
         const res = await fetch('/api/config');
         const d = await res.json();
-        document.getElementById('cfg-pin-state').value = d.pin_state ?? '';
-        document.getElementById('cfg-pin-ctrl').value  = d.pin_ctrl  ?? '';
-        document.getElementById('cfg-uri').value       = d.broker_uri || '';
-        document.getElementById('cfg-port').value      = d.port || '';
-        document.getElementById('cfg-user').value      = d.username || '';
-        document.getElementById('cfg-cid').value       = d.client_id || '';
-        document.getElementById('cfg-pub-topic').value = d.pub_topic || '';
-        document.getElementById('cfg-sub-topic').value = d.sub_topic || '';
+        document.getElementById('cfg-pin-state').value  = d.pin_state          ?? '';
+        document.getElementById('cfg-pin-ctrl').value   = d.pin_ctrl           ?? '';
+        document.getElementById('cfg-toggle-ms').value  = d.toggle_interval_ms ?? '';
+        document.getElementById('cfg-uri').value        = d.broker_uri  || '';
+        document.getElementById('cfg-port').value       = d.port        || '';
+        document.getElementById('cfg-user').value       = d.username    || '';
+        document.getElementById('cfg-cid').value        = d.client_id   || '';
+        document.getElementById('cfg-pub-topic').value  = d.pub_topic   || '';
+        document.getElementById('cfg-sub-topic').value  = d.sub_topic   || '';
     } catch { /* ignore */ }
 }
 
-async function saveConfig(event) {
+async function saveMqttConfig(event) {
     event.preventDefault();
-    const btn = document.getElementById('btn-save');
+    const btn = document.getElementById('btn-save-mqtt');
     btn.textContent = '저장 중...';
     btn.disabled = true;
 
+    const passVal = document.getElementById('cfg-pass').value;
     const payload = {
-        pin_state: parseInt(document.getElementById('cfg-pin-state').value),
-        pin_ctrl:  parseInt(document.getElementById('cfg-pin-ctrl').value),
         broker_uri: document.getElementById('cfg-uri').value.trim(),
-        port: parseInt(document.getElementById('cfg-port').value) || 1883,
-        username: document.getElementById('cfg-user').value.trim(),
-        password: document.getElementById('cfg-pass').value,
-        client_id: document.getElementById('cfg-cid').value.trim(),
-        pub_topic: document.getElementById('cfg-pub-topic').value.trim(),
-        sub_topic: document.getElementById('cfg-sub-topic').value.trim(),
+        port:       parseInt(document.getElementById('cfg-port').value) || 1883,
+        username:   document.getElementById('cfg-user').value.trim(),
+        client_id:  document.getElementById('cfg-cid').value.trim(),
+        pub_topic:  document.getElementById('cfg-pub-topic').value.trim(),
+        sub_topic:  document.getElementById('cfg-sub-topic').value.trim(),
+        // 비밀번호 미입력 시 생략 → 기존 NVS 값 유지
+        ...(passVal && { password: passVal }),
     };
 
     try {
@@ -252,9 +347,33 @@ async function saveConfig(event) {
             body: JSON.stringify(payload),
         });
         const d = await res.json();
-        if (d.ok) {
-            btn.textContent = '저장됨 — 재시작 중...';
-        }
+        if (d.ok) waitAndReload(btn);
+    } catch {
+        btn.textContent = '저장 후 재시작';
+        btn.disabled = false;
+    }
+}
+
+async function saveHardwareConfig(event) {
+    event.preventDefault();
+    const btn = document.getElementById('btn-save-hw');
+    btn.textContent = '저장 중...';
+    btn.disabled = true;
+
+    const payload = {
+        pin_state:          parseInt(document.getElementById('cfg-pin-state').value),
+        pin_ctrl:           parseInt(document.getElementById('cfg-pin-ctrl').value),
+        toggle_interval_ms: parseInt(document.getElementById('cfg-toggle-ms').value),
+    };
+
+    try {
+        const res = await fetch('/api/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const d = await res.json();
+        if (d.ok) waitAndReload(btn);
     } catch {
         btn.textContent = '저장 후 재시작';
         btn.disabled = false;
@@ -265,9 +384,12 @@ function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-// Init
+// ── 초기화 ────────────────────────────────────────────────────
+
 loadWifiStatus();
 loadDeviceInfo();
+loadMqttStatus();
 loadConfig();
 fetchState();
 setInterval(fetchState, 3000);
+setInterval(loadMqttStatus, 5000);

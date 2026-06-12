@@ -3,113 +3,173 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Hillstate 싱크등</title>
+    <title>Unifur Sink Light IoT</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="/favicon.svg">
     <link rel="stylesheet" href="/style.css">
 </head>
 <body>
     <div class="container">
         <header>
-            <h1>싱크등 제어</h1>
+            <h1>[YOGYUI] Unifur 싱크대 조명 IoT</h1>
             <div class="status-badge" id="conn-status">연결 중...</div>
         </header>
 
+        <!-- AP 모드 배너: 탭과 무관하게 항상 상단 표시 -->
         <div id="ap-banner" class="ap-banner hidden">
             <strong>AP 모드 실행 중</strong> — WiFi가 연결되지 않아 임시 AP로 동작 중입니다.
-            <br>아래 WiFi 설정에서 네트워크를 연결하세요.
+            <br>WiFi 탭에서 네트워크를 연결하세요.
             <br><span id="ap-banner-detail"></span>
         </div>
 
-        <section class="card">
-            <h2>조명 제어</h2>
-            <div class="state-row">
-                <div class="indicator" id="indicator"></div>
-                <span class="state-text" id="state-text">확인 중...</span>
-            </div>
-            <button class="btn-toggle" id="btn-toggle" onclick="toggleLight()" disabled>
-                켜기 / 끄기
-            </button>
-        </section>
+        <!-- 탭 바 -->
+        <div class="tab-bar">
+            <button class="tab-btn active" data-tab="tab-control"  onclick="switchTab('tab-control')">상태/제어</button>
+            <button class="tab-btn"        data-tab="tab-wifi"     onclick="switchTab('tab-wifi')">WiFi</button>
+            <button class="tab-btn"        data-tab="tab-mqtt"     onclick="switchTab('tab-mqtt')">MQTT</button>
+            <button class="tab-btn"        data-tab="tab-hardware" onclick="switchTab('tab-hardware')">하드웨어</button>
+        </div>
 
-        <section class="card">
-            <h2>디바이스 정보</h2>
-            <div class="info-list">
-                <div class="info-item"><span class="label">IP 주소</span><span id="info-ip">-</span></div>
-                <div class="info-item"><span class="label">MAC 주소</span><span id="info-mac">-</span></div>
-                <div class="info-item"><span class="label">펌웨어</span><span id="info-fw">-</span></div>
-                <div class="info-item"><span class="label">디바이스</span><span id="info-dev">-</span></div>
-            </div>
-        </section>
+        <!-- ── Tab 1: 상태/제어 ─────────────────────────────── -->
+        <div id="tab-control" class="tab-content active">
+            <section class="card">
+                <h2>조명 제어</h2>
+                <div class="state-row">
+                    <div class="indicator" id="indicator"></div>
+                    <span class="state-text" id="state-text">확인 중...</span>
+                </div>
+                <button class="btn-toggle" id="btn-toggle" onclick="toggleLight()" disabled>
+                    켜기 / 끄기
+                </button>
+            </section>
 
-        <section class="card">
-            <h2>WiFi 설정</h2>
-            <div class="info-list">
-                <div class="info-item"><span class="label">상태</span><span id="wifi-state">-</span></div>
-                <div class="info-item"><span class="label">SSID</span><span id="wifi-ssid-cur">-</span></div>
-                <div class="info-item"><span class="label">신호</span><span id="wifi-rssi-cur">-</span></div>
-            </div>
-
-            <button class="btn-scan" id="btn-scan" onclick="scanWifi()">AP 검색</button>
-            <div id="scan-list" class="scan-list"></div>
-
-            <div class="form-group" style="margin-top:16px">
-                <label>SSID</label>
-                <input type="text" id="wifi-ssid-input" placeholder="네트워크 이름">
-            </div>
-            <div class="form-group" id="wifi-pass-group">
-                <label>비밀번호</label>
-                <input type="password" id="wifi-pass-input" placeholder="비밀번호">
-            </div>
-            <button class="btn-connect" id="btn-wifi-connect" onclick="connectWifi()">연결 후 재시작</button>
-        </section>
-
-        <section class="card">
-            <h2>장치 설정</h2>
-            <p class="hint">저장 시 디바이스가 재시작됩니다.</p>
-            <form id="config-form" onsubmit="saveConfig(event)">
-                <p class="section-label">GPIO 핀</p>
-                <div class="form-row">
-                    <div class="form-group">
-                        <label>State 핀 (입력)</label>
-                        <input type="number" id="cfg-pin-state" min="0" max="39" placeholder="22">
+            <section class="card">
+                <h2>디바이스 정보</h2>
+                <div class="info-list">
+                    <div class="info-item"><span class="label">IP 주소</span><span id="info-ip">-</span></div>
+                    <div class="info-item"><span class="label">MAC 주소</span><span id="info-mac">-</span></div>
+                    <div class="info-item"><span class="label">펌웨어</span><span id="info-fw">-</span></div>
+                    <div class="info-item"><span class="label">디바이스</span><span id="info-dev">-</span></div>
+                    <div class="info-item">
+                        <span class="label">MQTT 브로커</span>
+                        <span id="info-mqtt-state" class="mqtt-state">-</span>
                     </div>
-                    <div class="form-group">
-                        <label>Control 핀 (출력)</label>
-                        <input type="number" id="cfg-pin-ctrl" min="0" max="39" placeholder="23">
+                    <div class="info-item info-item-sub" id="info-mqtt-broker-row">
+                        <span class="label">브로커 주소</span>
+                        <span id="info-mqtt-broker">-</span>
                     </div>
                 </div>
-                <p class="section-label">MQTT 브로커</p>
-                <div class="form-group">
-                    <label>브로커 URI</label>
-                    <input type="text" id="cfg-uri" placeholder="mqtt://192.168.1.x">
+                <button class="btn-reboot" id="btn-reboot" onclick="rebootDevice()">디바이스 재시작</button>
+            </section>
+        </div>
+
+        <!-- ── Tab 2: WiFi ──────────────────────────────────── -->
+        <div id="tab-wifi" class="tab-content">
+            <section class="card">
+                <h2>WiFi 설정</h2>
+                <div class="info-list">
+                    <div class="info-item"><span class="label">상태</span><span id="wifi-state">-</span></div>
+                    <div class="info-item"><span class="label">SSID</span><span id="wifi-ssid-cur">-</span></div>
+                    <div class="info-item"><span class="label">신호</span><span id="wifi-rssi-cur">-</span></div>
                 </div>
-                <div class="form-group">
-                    <label>포트</label>
-                    <input type="number" id="cfg-port" placeholder="1883">
+
+                <button class="btn-scan" id="btn-scan" onclick="scanWifi()">AP 검색</button>
+                <div id="scan-list" class="scan-list"></div>
+
+                <div class="form-group" style="margin-top:16px">
+                    <label>SSID</label>
+                    <input type="text" id="wifi-ssid-input" placeholder="네트워크 이름">
                 </div>
-                <div class="form-group">
-                    <label>사용자명</label>
-                    <input type="text" id="cfg-user" placeholder="username">
-                </div>
-                <div class="form-group">
+                <div class="form-group" id="wifi-pass-group">
                     <label>비밀번호</label>
-                    <input type="password" id="cfg-pass" placeholder="password">
+                    <input type="password" id="wifi-pass-input" placeholder="비밀번호">
                 </div>
-                <div class="form-group">
-                    <label>클라이언트 ID</label>
-                    <input type="text" id="cfg-cid" placeholder="esp32-sink-light">
+                <button class="btn-connect" id="btn-wifi-connect" onclick="connectWifi()">연결 후 재시작</button>
+            </section>
+        </div>
+
+        <!-- ── Tab 3: MQTT ──────────────────────────────────── -->
+        <div id="tab-mqtt" class="tab-content">
+            <section class="card">
+                <h2>MQTT 연결 상태</h2>
+                <div class="info-list">
+                    <div class="info-item">
+                        <span class="label">브로커 연결</span>
+                        <span id="mqtt-conn-badge" class="mqtt-state">-</span>
+                    </div>
+                    <div class="info-item" id="mqtt-conn-broker-row">
+                        <span class="label">브로커 주소</span>
+                        <span id="mqtt-conn-broker">-</span>
+                    </div>
                 </div>
-                <p class="section-label">MQTT 토픽</p>
-                <div class="form-group">
-                    <label>Publish (상태 전송)</label>
-                    <input type="text" id="cfg-pub-topic" placeholder="home/hillstate/sinklight/state">
-                </div>
-                <div class="form-group">
-                    <label>Subscribe (명령 수신)</label>
-                    <input type="text" id="cfg-sub-topic" placeholder="home/hillstate/sinklight/command">
-                </div>
-                <button type="submit" class="btn-save" id="btn-save">저장 후 재시작</button>
-            </form>
-        </section>
+            </section>
+
+            <section class="card">
+                <h2>MQTT 설정</h2>
+                <p class="hint">저장 시 디바이스가 재시작됩니다.</p>
+                <form id="mqtt-form" onsubmit="saveMqttConfig(event)">
+                    <p class="section-label">브로커</p>
+                    <div class="form-group">
+                        <label>브로커 URI</label>
+                        <input type="text" id="cfg-uri" placeholder="mqtt://192.168.1.x">
+                    </div>
+                    <div class="form-group">
+                        <label>포트</label>
+                        <input type="number" id="cfg-port" placeholder="1883">
+                    </div>
+                    <div class="form-group">
+                        <label>사용자명</label>
+                        <input type="text" id="cfg-user" placeholder="username">
+                    </div>
+                    <div class="form-group">
+                        <label>비밀번호</label>
+                        <input type="password" id="cfg-pass" placeholder="password">
+                    </div>
+                    <div class="form-group">
+                        <label>클라이언트 ID</label>
+                        <input type="text" id="cfg-cid" placeholder="esp32-sink-light">
+                    </div>
+                    <p class="section-label">토픽</p>
+                    <div class="form-group">
+                        <label>Publish (상태 전송)</label>
+                        <input type="text" id="cfg-pub-topic" placeholder="home/hillstate/sinklight/state">
+                    </div>
+                    <div class="form-group">
+                        <label>Subscribe (명령 수신)</label>
+                        <input type="text" id="cfg-sub-topic" placeholder="home/hillstate/sinklight/command">
+                    </div>
+                    <button type="submit" class="btn-save" id="btn-save-mqtt">저장 후 재시작</button>
+                </form>
+            </section>
+        </div>
+
+        <!-- ── Tab 4: 하드웨어 ──────────────────────────────── -->
+        <div id="tab-hardware" class="tab-content">
+            <section class="card">
+                <h2>하드웨어 설정</h2>
+                <p class="hint">저장 시 디바이스가 재시작됩니다.</p>
+                <form id="hardware-form" onsubmit="saveHardwareConfig(event)">
+                    <p class="section-label">GPIO 핀</p>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>State 핀 (입력)</label>
+                            <input type="number" id="cfg-pin-state" min="0" max="39" placeholder="22">
+                        </div>
+                        <div class="form-group">
+                            <label>Control 핀 (출력)</label>
+                            <input type="number" id="cfg-pin-ctrl" min="0" max="39" placeholder="23">
+                        </div>
+                    </div>
+                    <p class="section-label">제어 신호</p>
+                    <div class="form-group">
+                        <label>토글 인터벌 (ms)</label>
+                        <input type="number" id="cfg-toggle-ms" min="50" max="5000" placeholder="200">
+                    </div>
+                    <button type="submit" class="btn-save" id="btn-save-hw">저장 후 재시작</button>
+                </form>
+            </section>
+        </div>
+
     </div>
     <script src="/script.js"></script>
 </body>

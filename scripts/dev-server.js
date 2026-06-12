@@ -33,8 +33,9 @@ let wifiStatus = {
     ip: '192.168.1.150',
 };
 let mqttConfig = {
-    pin_state:  22,
-    pin_ctrl:   23,
+    pin_state:          22,
+    pin_ctrl:           23,
+    toggle_interval_ms: 200,
     broker_uri: 'mqtt://127.0.0.1',
     port: 1883,
     username: 'username',
@@ -50,6 +51,7 @@ const MIME = {
     '.html': 'text/html; charset=utf-8',
     '.css':  'text/css',
     '.js':   'application/javascript',
+    '.svg':  'image/svg+xml',
     '.ico':  'image/x-icon',
 };
 
@@ -132,7 +134,7 @@ async function router(req, res) {
         return json(res, {
             ip:       '127.0.0.1',
             mac:      'DE:AD:BE:EF:00:01',
-            firmware: '1.0.0-dev',
+            firmware: '1.0.0',
             device:   'ESP32 Sink Light (Mock)',
         });
     }
@@ -154,6 +156,22 @@ async function router(req, res) {
         } catch {
             return json(res, { error: 'Invalid JSON' }, 400);
         }
+    }
+
+    // API: GET /api/mqtt/status
+    if (method === 'GET' && pathname === '/api/mqtt/status') {
+        return json(res, {
+            connected: !AP_MODE,
+            broker_uri: mqttConfig.broker_uri,
+            pub_topic: mqttConfig.pub_topic,
+            sub_topic: mqttConfig.sub_topic,
+        });
+    }
+
+    // API: POST /api/reboot
+    if (method === 'POST' && pathname === '/api/reboot') {
+        console.log('[SYS] 재시작 요청 수신 (모의 서버: 실제 재시작 안 함)');
+        return json(res, { ok: true });
     }
 
     // API: GET /api/wifi/status

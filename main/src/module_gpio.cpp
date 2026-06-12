@@ -11,7 +11,8 @@
 static const char *TAG = "GPIO";
 static QueueHandle_t queue_gpio = nullptr;
 static uint8_t gpio_pin_state = DEFAULT_GPIO_PIN_STATE;
-static uint8_t gpio_pin_ctrl  = DEFAULT_GPIO_PIN_CTRL;
+static uint8_t gpio_pin_ctrl = DEFAULT_GPIO_PIN_CTRL;
+static uint16_t ctrl_toggle_interval_ms = CTRL_SIG_TOGGLE_INTERVAL_MS;
 
 static void IRAM_ATTR gpio_interrupt_handler(void *arg) {
     uint32_t io_num = (uint32_t)(uintptr_t)arg;
@@ -34,6 +35,7 @@ static bool set_ctrl_pin_as_input() {
         ESP_LOGE(TAG, "Failed to set GPIO(%d) mode as input", gpio_pin_ctrl);
         return false;
     }
+
     return true;
 }
 
@@ -42,6 +44,7 @@ static bool set_ctrl_pin_as_output() {
         ESP_LOGE(TAG, "Failed to set GPIO(%d) mode as output", gpio_pin_ctrl);
         return false;
     }
+
     return true;
 }
 
@@ -50,9 +53,11 @@ bool initialize_gpio() {
     nvs_handle_t nvs;
     if (nvs_open("gpio_config", NVS_READONLY, &nvs) == ESP_OK) {
         nvs_get_u8(nvs, "pin_state", &gpio_pin_state);
-        nvs_get_u8(nvs, "pin_ctrl",  &gpio_pin_ctrl);
+        nvs_get_u8(nvs, "pin_ctrl", &gpio_pin_ctrl);
+        nvs_get_u16(nvs, "toggle_ms", &ctrl_toggle_interval_ms);
         nvs_close(nvs);
-        ESP_LOGI(TAG, "Loaded GPIO config from NVS (state: %u, ctrl: %u)", gpio_pin_state, gpio_pin_ctrl);
+        ESP_LOGI(TAG, "Loaded GPIO config from NVS (state: %u, ctrl: %u, toggle: %ums)",
+                 gpio_pin_state, gpio_pin_ctrl, ctrl_toggle_interval_ms);
     }
 
     queue_gpio = xQueueCreate(10, sizeof(uint32_t));
@@ -102,19 +107,22 @@ bool set_ctrl_level(uint32_t level) {
         ESP_LOGE(TAG, "Failed to set GPIO(%d) level as %u", gpio_pin_ctrl, level);
         return false;
     }
+
     return true;
 }
 
 bool toggle_ctrl_signal() {
     set_ctrl_pin_as_output();
 
-    if (!set_ctrl_level(0))
+    if (!set_ctrl_level(0)) {
         return false;
+    }
 
-    vTaskDelay(CTRL_SIG_TOGGLE_INTERVAL_MS / portTICK_PERIOD_MS);
+    vTaskDelay(ctrl_toggle_interval_ms / portTICK_PERIOD_MS);
 
-    if (!set_ctrl_level(1))
+    if (!set_ctrl_level(1)) {
         return false;
+    }
 
     set_ctrl_pin_as_input();
     return true;

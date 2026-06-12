@@ -15,6 +15,7 @@ static esp_mqtt_client_handle_t mqtt_client = nullptr;
 static QueueHandle_t queue_command = nullptr;
 static char pub_topic[128] = DEFAULT_MQTT_PUBLISH_TOPIC_DEVICE;
 static char sub_topic[128] = DEFAULT_MQTT_SUBSCRIBE_TOPIC_DEVICE;
+static bool is_valid_connection = false;
 
 static void subscribe_topics() {
     int msg_id = esp_mqtt_client_subscribe(mqtt_client, sub_topic, 0);
@@ -91,13 +92,16 @@ static void mqtt_event_handler(void* arg, esp_event_base_t base, int32_t evt_id,
     switch (event_id) {
         case MQTT_EVENT_CONNECTED:
             ESP_LOGI(TAG, "Connected");
+            is_valid_connection = true;
             subscribe_topics();
             state = get_state_level();
             mqtt_publish_current_state(state);
             break;
         case MQTT_EVENT_DISCONNECTED:
             ESP_LOGE(TAG, "Disconnected");
-            esp_restart();      // MQTT가 끊어지면 리부팅 (TODO: 와이파이문제인지, 브로커 문제인지 파악 후 reconnect)
+            if (is_valid_connection) {
+                esp_restart();      // MQTT가 끊어지면 리부팅 (TODO: 와이파이문제인지, 브로커 문제인지 파악 후 reconnect)
+            }
             break;
         case MQTT_EVENT_SUBSCRIBED:
             ESP_LOGI(TAG, "subscribe event, msg_id=%d", event->msg_id);
@@ -117,10 +121,18 @@ static void mqtt_event_handler(void* arg, esp_event_base_t base, int32_t evt_id,
         case MQTT_EVENT_ERROR:
             ESP_LOGE(TAG, "Error");
             break;
+        case MQTT_EVENT_BEFORE_CONNECT:
+            /* The client is initialized and about to start connecting to the broker */
+            ESP_LOGE(TAG, "event before connect");
+            break;
         default:
             ESP_LOGI(TAG, "Unhandled Event ID - %d", event_id);
             break;
     }
+}
+
+bool mqtt_is_connected() { 
+    return is_valid_connection; 
 }
 
 bool send_control_command(int state) {

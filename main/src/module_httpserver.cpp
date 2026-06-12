@@ -66,6 +66,10 @@ static esp_err_t handler_js(httpd_req_t *req) {
     return serve_file(req, "/spiffs/script.js", "application/javascript");
 }
 
+static esp_err_t handler_favicon(httpd_req_t *req) {
+    return serve_file(req, "/spiffs/favicon.svg", "image/svg+xml");
+}
+
 /* ── REST API: GET /api/state ──────────────────────────── */
 
 static esp_err_t handler_state_get(httpd_req_t *req) {
@@ -155,7 +159,7 @@ static esp_err_t handler_info_get(httpd_req_t *req) {
     cJSON *obj = cJSON_CreateObject();
     cJSON_AddStringToObject(obj, "ip", ip_str);
     cJSON_AddStringToObject(obj, "mac", mac_str);
-    cJSON_AddStringToObject(obj, "firmware", "1.0.0");
+    cJSON_AddStringToObject(obj, "firmware", FIRMWARE_VERSION);
     cJSON_AddStringToObject(obj, "device", "ESP32 Sink Light");
     char *body = cJSON_PrintUnformatted(obj);
     cJSON_Delete(obj);
@@ -188,12 +192,14 @@ static esp_err_t handler_config_get(httpd_req_t *req) {
         nvs_close(nvs);
     }
 
-    uint8_t pin_state = DEFAULT_GPIO_PIN_STATE;
-    uint8_t pin_ctrl  = DEFAULT_GPIO_PIN_CTRL;
+    uint8_t  pin_state          = DEFAULT_GPIO_PIN_STATE;
+    uint8_t  pin_ctrl           = DEFAULT_GPIO_PIN_CTRL;
+    uint16_t toggle_interval_ms = CTRL_SIG_TOGGLE_INTERVAL_MS;
     nvs_handle_t nvs_gpio;
     if (nvs_open("gpio_config", NVS_READONLY, &nvs_gpio) == ESP_OK) {
-        nvs_get_u8(nvs_gpio, "pin_state", &pin_state);
-        nvs_get_u8(nvs_gpio, "pin_ctrl",  &pin_ctrl);
+        nvs_get_u8(nvs_gpio,  "pin_state", &pin_state);
+        nvs_get_u8(nvs_gpio,  "pin_ctrl",  &pin_ctrl);
+        nvs_get_u16(nvs_gpio, "toggle_ms", &toggle_interval_ms);
         nvs_close(nvs_gpio);
     }
 
@@ -206,6 +212,7 @@ static esp_err_t handler_config_get(httpd_req_t *req) {
     cJSON_AddStringToObject(obj, "sub_topic", sub_topic);
     cJSON_AddNumberToObject(obj, "pin_state", pin_state);
     cJSON_AddNumberToObject(obj, "pin_ctrl",  pin_ctrl);
+    cJSON_AddNumberToObject(obj, "toggle_interval_ms", toggle_interval_ms);
     char *body = cJSON_PrintUnformatted(obj);
     cJSON_Delete(obj);
 
@@ -275,6 +282,9 @@ static esp_err_t handler_config_post(httpd_req_t *req) {
         item = cJSON_GetObjectItemCaseSensitive(obj, "pin_ctrl");
         if (cJSON_IsNumber(item)) nvs_set_u8(nvs_gpio, "pin_ctrl", (uint8_t)item->valuedouble);
 
+        item = cJSON_GetObjectItemCaseSensitive(obj, "toggle_interval_ms");
+        if (cJSON_IsNumber(item)) nvs_set_u16(nvs_gpio, "toggle_ms", (uint16_t)item->valuedouble);
+
         nvs_commit(nvs_gpio);
         nvs_close(nvs_gpio);
     }
@@ -285,6 +295,45 @@ static esp_err_t handler_config_post(httpd_req_t *req) {
     httpd_resp_sendstr(req, "{\"ok\":true,\"restart\":true}");
 
     xTaskCreate(restart_task, "restart", 1024, nullptr, 5, nullptr);
+    return ESP_OK;
+}
+
+/* ── REST API: GET /api/mqtt/status ────────────────────────── */
+
+static esp_err_t handler_mqtt_status(httpd_req_t *req) {
+    char broker_uri[128] = DEFAULT_MQTT_BROKER_URI;
+    char pub_topic_buf[128] = DEFAULT_MQTT_PUBLISH_TOPIC_DEVICE;
+    char sub_topic_buf[128] = DEFAULT_MQTT_SUBSCRIBE_TOPIC_DEVICE;
+
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NS, NVS_READONLY, &nvs) == ESP_OK) {
+        size_t len;
+        len = sizeof(broker_uri);    nvs_get_str(nvs, NVS_KEY_URI, broker_uri,    &len);
+        len = sizeof(pub_topic_buf); nvs_get_str(nvs, NVS_KEY_PUB, pub_topic_buf, &len);
+        len = sizeof(sub_topic_buf); nvs_get_str(nvs, NVS_KEY_SUB, sub_topic_buf, &len);
+        nvs_close(nvs);
+    }
+
+    cJSON *obj = cJSON_CreateObject();
+    cJSON_AddBoolToObject(obj, "connected", mqtt_is_connected());
+    cJSON_AddStringToObject(obj, "broker_uri", broker_uri);
+    cJSON_AddStringToObject(obj, "pub_topic", pub_topic_buf);
+    cJSON_AddStringToObject(obj, "sub_topic", sub_topic_buf);
+    char *body = cJSON_PrintUnformatted(obj);
+    cJSON_Delete(obj);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, body);
+    free(body);
+    return ESP_OK;
+}
+
+/* ── REST API: POST /api/reboot ────────────────────────────── */
+
+static esp_err_t handler_reboot(httpd_req_t *req) {
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"ok\":true}");
+    xTaskCreate(restart_task, "reboot", 1024, nullptr, 5, nullptr);
     return ESP_OK;
 }
 
@@ -483,14 +532,17 @@ bool initialize_httpserver() {
         { "/",                 HTTP_GET,  handler_index,        nullptr },
         { "/style.css",        HTTP_GET,  handler_css,          nullptr },
         { "/script.js",        HTTP_GET,  handler_js,           nullptr },
+        { "/favicon.svg",      HTTP_GET,  handler_favicon,      nullptr },
         { "/api/state",        HTTP_GET,  handler_state_get,    nullptr },
         { "/api/control",      HTTP_POST, handler_control_post, nullptr },
         { "/api/info",         HTTP_GET,  handler_info_get,     nullptr },
         { "/api/config",       HTTP_GET,  handler_config_get,   nullptr },
         { "/api/config",       HTTP_POST, handler_config_post,  nullptr },
+        { "/api/mqtt/status",  HTTP_GET,  handler_mqtt_status,  nullptr },
         { "/api/wifi/status",  HTTP_GET,  handler_wifi_status,  nullptr },
         { "/api/wifi/scan",    HTTP_GET,  handler_wifi_scan,    nullptr },
         { "/api/wifi/connect", HTTP_POST, handler_wifi_connect, nullptr },
+        { "/api/reboot",       HTTP_POST, handler_reboot,       nullptr },
     };
 
     for (auto &u : uris)
